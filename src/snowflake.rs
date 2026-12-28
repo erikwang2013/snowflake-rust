@@ -118,8 +118,7 @@ impl Snowflake {
                 // 骑过回拨而不是失败：等墙钟追平，以等待预算为界，
                 // 严重跑偏的时钟不会把调用方永久卡死。预算用单调时钟计：
                 // 墙钟若停住不走，拿墙钟算的截止点永远不会到。
-                let deadline = Instant::now()
-                    .checked_add(Duration::from_millis(self.clock_drift_wait_ms as u64));
+                let deadline = self.drift_wait_deadline();
                 timestamp = self.wait_next_millis(self.last_timestamp, deadline)?;
             } else {
                 return Err(Error::ClockDrift {
@@ -152,7 +151,13 @@ impl Snowflake {
             // 这一毫秒的槽位用尽 —— 本地游标走完，或共享计数器（Redis 策略）被
             // 同节点的其他进程走完。两种情况下 trait 契约都承诺「等到下一毫秒
             // 重试一次」：下一毫秒是全新的游标 / key，必然重新从 0 开始。
-            timestamp = self.wait_next_millis(timestamp, None)?;
+            // 等待同样受策略约束：`wait` 以等待预算封顶，`throw` 在等待期间
+            // 时钟倒退超容忍时立即失败（见 wait_next_millis）。
+            let deadline = match self.clock_drift_strategy {
+                ClockDriftStrategy::Wait => self.drift_wait_deadline(),
+                ClockDriftStrategy::Throw => None,
+            };
+            timestamp = self.wait_next_millis(timestamp, deadline)?;
             offset = timestamp - self.epoch;
             if offset > self.max_timestamp_offset {
                 return Err(Error::TimestampOverflow {
@@ -164,6 +169,14 @@ impl Snowflake {
         }
 
         let sequence = sequence.ok_or(Error::SequenceUnavailable)?;
+        // 策略是外部注入的扩展点：越界序号直接 OR 进 ID 会污染 worker /
+        // datacenter 位甚至符号位 —— 宁可报错也不发坏 ID。
+        if !(0..=self.max_sequence).contains(&sequence) {
+            return Err(Error::Backend(format!(
+                "Sequence resolver returned {sequence}, outside 0..={}.",
+                self.max_sequence
+            )));
+        }
 
         // 全部守卫都通过之后才推进状态：失败的一次调用不会毒化下一次。
         self.last_timestamp = timestamp;
@@ -254,10 +267,17 @@ impl Snowflake {
         }
     }
 
+    /// `wait` 策略的放弃点（单调时钟）；预算大到 `Instant` 表示不了时返回
+    /// `None`，语义是「不设截止点」。
+    fn drift_wait_deadline(&self) -> Option<Instant> {
+        Instant::now().checked_add(Duration::from_millis(self.clock_drift_wait_ms as u64))
+    }
+
     /// 睡到墙钟越过 `last_timestamp`。
     ///
     /// `deadline` 是单调时钟上的放弃点：到点仍落后就报
-    /// [`Error::ClockDrift`] 而不是继续等。`None` 表示一直等到追上。
+    /// [`Error::ClockDrift`] 而不是继续等。`None` 表示不设截止点；此时
+    /// `throw` 策略仍会在墙钟倒退超容忍时立即失败，不会无界阻塞。
     ///
     /// 这是 `id()` 里唯一的循环体，正常路径（毫秒没走完）根本到不了这里 ——
     /// `#[cold]` 让它别挤占热路径的指令布局。
@@ -265,6 +285,17 @@ impl Snowflake {
     fn wait_next_millis(&self, last_timestamp: i64, deadline: Option<Instant>) -> Result<i64> {
         let mut timestamp = Self::current_time_millis();
         while timestamp <= last_timestamp {
+            // 等下一毫秒期间墙钟倒退超容忍：`throw` 立即失败，不能把调用方
+            // （以及 Shared 的锁）无界卡在这里；`wait` 由 deadline 封顶。
+            if self.clock_drift_strategy == ClockDriftStrategy::Throw
+                && last_timestamp - timestamp > self.clock_tolerance_ms
+            {
+                return Err(Error::ClockDrift {
+                    last_timestamp_ms: last_timestamp,
+                    current_timestamp_ms: timestamp,
+                    tolerance_ms: self.clock_tolerance_ms,
+                });
+            }
             if let Some(deadline) = deadline
                 && Instant::now() >= deadline
             {

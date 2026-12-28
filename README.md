@@ -151,7 +151,7 @@ snowflake-rust/
 |--------|------|
 | **核心能力** | 唯一 ID 生成（`id()`）· 弹性位分配（`lifespan_ms()` 先算寿命）· ID 反向解析（`parse_id()` / `parse()`） |
 | **扩展能力** | 可插拔序列策略（`SequenceResolver` trait）· 时钟回拨保护（容忍窗口 + `wait` / `throw`）· 框架集成（8 个 opt-in feature，`Guard` 请求守卫） |
-| **工程保障** | 严格配置校验（构建器 + 环境变量两个入口）· 并发安全（`&mut self` 编译期保证，`Shared` / `Guard` 共享）· 质量与交付（100 项测试、可复现基准、中英双语文档） |
+| **工程保障** | 严格配置校验（构建器 + 环境变量两个入口）· 并发安全（`&mut self` 编译期保证，`Shared` / `Guard` 共享）· 质量与交付（104 项测试、可复现基准、中英双语文档） |
 
 ## ID 生命周期
 
@@ -161,7 +161,7 @@ snowflake-rust/
 
 1. 读取当前毫秒并检查时钟回拨——在 `clock_tolerance_ms` 内可容忍；超出后由 `clock_drift_strategy` 决定：`wait` 等待墙钟追平（以 `clock_drift_wait_ms` 为预算），`throw` 直接拒绝生成。
 2. 换算为相对 epoch 的偏移量，并拒绝小于 0（`ClockBeforeEpoch`）或超出时间戳上限（`TimestampOverflow`）的偏移。
-3. 向序列号策略申请当前毫秒的下一个序列号；4096 个序列全部用尽时（默认 12 位）自旋等待下一毫秒并重试一次。
+3. 向序列号策略申请当前毫秒的下一个序列号；4096 个序列全部用尽时（默认 12 位）自旋等待下一毫秒并重试一次，等待期间时钟倒退超过容忍值同样按 `clock_drift_strategy` 处理。
 4. 组装 `(offset << timestamp_shift) | fixed_bits | sequence`，推进 `last_timestamp` 后返回 ID。
 
 实例状态（`last_timestamp` 与策略游标）保存在内存中；每一个守卫都通过之后才推进状态，失败的一次调用不会毒化下一次。
@@ -477,7 +477,7 @@ let mut snowflake = Snowflake::builder()
 | `Error::InvalidDatacenterId` | Datacenter ID 超出 `2^datacenter_bits - 1` |
 | `Error::InvalidConfig` | 位宽越界、策略取值错误、环境变量非法 |
 | `Error::SequenceUnavailable` | 序列号耗尽且等不到下一毫秒 |
-| `Error::Backend` | 序列策略后端故障（如 Redis 连不上） |
+| `Error::Backend` | 序列策略后端故障（如 Redis 连不上），或策略返回越界序列号 |
 
 ## 分布式部署
 

@@ -67,7 +67,8 @@ pub enum Error {
     InvalidConfig(String),
     /// 序列号耗尽且推进到下一毫秒后仍拿不到 —— 发号速率超过了节点上限。
     SequenceUnavailable,
-    /// 序列策略的后端故障（如 Redis 连接失败），由策略实现上报。
+    /// 序列策略的后端故障（如 Redis 连接失败），或策略违反契约返回
+    /// `0..=max_sequence` 之外的序列号；由策略实现或核心上报。
     /// 不降级、不吞掉 —— 静默的失败会发出重复 ID，客户端故障必须直接冒泡。
     Backend(String),
 }

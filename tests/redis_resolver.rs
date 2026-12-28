@@ -112,6 +112,23 @@ fn expire_failure_is_retried_on_the_next_call() {
 }
 
 #[test]
+fn non_positive_counter_is_treated_as_exhausted() {
+    // 外部污染（key 被设成负数）下 INCR 仍返回负数：负序号绝不能编进 ID，
+    // 按「本毫秒用尽」处理，下一毫秒换新 key 自动恢复。
+    let redis = FakeRedis::default();
+    redis
+        .0
+        .lock()
+        .unwrap()
+        .counters
+        .insert("snowflake:seq:100".to_string(), -5);
+
+    let mut resolver = RedisSequenceResolver::new(redis);
+    assert_eq!(resolver.next(100, 3).unwrap(), None);
+    assert_eq!(resolver.next(101, 3).unwrap(), Some(0));
+}
+
+#[test]
 fn prefix_is_configurable_and_ttl_is_clamped() {
     let redis = FakeRedis::default();
     let mut resolver = RedisSequenceResolver::new(redis.clone())

@@ -90,6 +90,68 @@ fn wait_deadline_is_checked_against_the_monotonic_clock() {
 }
 
 #[test]
+fn throw_strategy_fails_fast_when_clock_jumps_back_during_exhaustion_wait() {
+    // 序列耗尽后等下一毫秒期间时钟倒退超容忍：默认 throw 策略必须立刻报
+    // ClockDrift，而不是在无截止点的等待里把调用方（和 Shared 的锁）卡住。
+    let s = SnowflakeBuilder::new().build().unwrap();
+    let started = Instant::now();
+
+    let err = s
+        .wait_next_millis(Snowflake::current_time_millis() + 5_000, None)
+        .unwrap_err();
+
+    assert!(matches!(err, Error::ClockDrift { .. }));
+    assert!(started.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn wait_strategy_exhaustion_wait_is_bounded_by_its_budget() {
+    let s = SnowflakeBuilder::new()
+        .clock_drift_strategy(ClockDriftStrategy::Wait)
+        .clock_drift_wait_ms(20)
+        .build()
+        .unwrap();
+    let started = Instant::now();
+
+    let err = s
+        .wait_next_millis(
+            Snowflake::current_time_millis() + 5_000,
+            s.drift_wait_deadline(),
+        )
+        .unwrap_err();
+
+    assert!(matches!(err, Error::ClockDrift { .. }));
+    assert!(started.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn resolver_sequence_outside_the_layout_is_rejected() {
+    // 策略违反契约返回负数或超过 2^sequence_bits - 1 的序号：直接 OR 进 ID
+    // 会污染 worker/datacenter 位甚至符号位，必须以 Backend 拒绝且不发 ID。
+    let max = SnowflakeBuilder::new()
+        .sequence_bits(3)
+        .build()
+        .unwrap()
+        .max_sequence();
+    for bad in [-1, max + 1, i64::MAX] {
+        let mut s = SnowflakeBuilder::new()
+            .sequence_bits(3)
+            .sequence_resolver(ScriptedResolver::new([Some(bad), Some(1)]))
+            .build()
+            .unwrap();
+
+        assert!(
+            matches!(s.id(), Err(Error::Backend(_))),
+            "越界序号 {bad} 应被拒绝"
+        );
+        // 坏返回值不推进状态：下一次仍可正常发号。
+        assert_eq!(s.last_timestamp, -1);
+        let id = s.id().unwrap();
+        assert_eq!(s.parse_id(id).sequence, 1);
+    }
+}
+
+#[test]
 fn wait_strategy_rides_out_a_small_drift() {
     let mut s = SnowflakeBuilder::new()
         .clock_drift_strategy(ClockDriftStrategy::Wait)

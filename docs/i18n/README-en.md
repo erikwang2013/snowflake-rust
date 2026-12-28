@@ -140,7 +140,7 @@ Nine features group into three capability domains:
 |--------|------|
 | **Core** | Unique ID generation (`id()`) · flexible bit allocation (`lifespan_ms()` computes the lifespan up front) · ID parsing (`parse_id()` / `parse()`) |
 | **Extension** | Pluggable sequence resolvers (`SequenceResolver` trait) · clock-drift protection (tolerance window + `wait` / `throw`) · framework integration (8 opt-in features, the `Guard` request guard) |
-| **Engineering** | Strict configuration validation (builder + environment variables, two entry points) · concurrency safety (`&mut self` enforced at compile time, sharing via `Shared` / `Guard`) · quality and delivery (100 tests, a reproducible benchmark, bilingual docs) |
+| **Engineering** | Strict configuration validation (builder + environment variables, two entry points) · concurrency safety (`&mut self` enforced at compile time, sharing via `Shared` / `Guard`) · quality and delivery (104 tests, a reproducible benchmark, bilingual docs) |
 
 ## ID Lifecycle
 
@@ -150,7 +150,7 @@ Every `id()` call walks the same path:
 
 1. Read the current millisecond and check for backward drift — tolerated up to `clock_tolerance_ms`; beyond that `clock_drift_strategy` decides: `wait` spins until the wall clock catches up (with `clock_drift_wait_ms` as the budget), `throw` refuses to generate.
 2. Convert to an epoch offset and reject offsets that are negative (`ClockBeforeEpoch`) or past the timestamp limit (`TimestampOverflow`).
-3. Ask the sequence resolver for the next slot in this millisecond; when all 4096 slots are used (12 bits by default), spin to the next millisecond and retry once.
+3. Ask the sequence resolver for the next slot in this millisecond; when all 4096 slots are used (12 bits by default), spin to the next millisecond and retry once — backward clock drift beyond the tolerance during that wait is handled by `clock_drift_strategy` as well.
 4. Assemble `(offset << timestamp_shift) | fixed_bits | sequence`, advance `last_timestamp`, and return the ID.
 
 Instance state (`last_timestamp` plus the resolver cursor) lives in memory; state advances only after every guard has passed, so a failed call never poisons the next one.
@@ -467,7 +467,7 @@ One key per millisecond (`{key_prefix}{timestamp offset}`), atomically increment
 | `Error::InvalidDatacenterId` | Datacenter ID exceeds `2^datacenter_bits - 1` |
 | `Error::InvalidConfig` | Out-of-range bit width, bad resolver value, invalid environment variable |
 | `Error::SequenceUnavailable` | Sequence exhausted and the next millisecond never arrived |
-| `Error::Backend` | Sequence backend failure (e.g. Redis unreachable) |
+| `Error::Backend` | Sequence backend failure (e.g. Redis unreachable), or the resolver returned an out-of-range sequence |
 
 ## Distributed Deployment
 

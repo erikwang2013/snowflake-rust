@@ -103,12 +103,9 @@ impl<C: RedisClient> SequenceResolver for RedisSequenceResolver<C> {
             }
         }
 
-        let sequence = counter - 1;
+        // 非正计数（key 被外部污染）按「本毫秒用尽」处理：负序号绝不能编进 ID。
+        let sequence = counter.saturating_sub(1);
 
-        Ok(if sequence <= max_sequence {
-            Some(sequence)
-        } else {
-            None
-        })
+        Ok((0..=max_sequence).contains(&sequence).then_some(sequence))
     }
 }

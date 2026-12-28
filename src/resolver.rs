@@ -19,6 +19,7 @@ pub trait SequenceResolver: Send {
     /// - `max_sequence` —— 该位宽允许的最大序列号（`2^sequence_bits - 1`）。
     ///
     /// 返回 `Ok(Some(seq))`（`0..=max_sequence` 之间的下一个序列号）；
+    /// 越界返回不会被编进 ID，核心以 [`Error::Backend`](crate::Error::Backend) 拒绝；
     /// `Ok(None)` 表示这一毫秒的序列号已经用尽，核心会等到下一毫秒重试一次；
     /// `Err` 表示策略后端故障（如 Redis 连不上），直接上抛给调用方 ——
     /// 绝不降级为 `None`，否则会静默发出重复 ID。
